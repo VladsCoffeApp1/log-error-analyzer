@@ -1,0 +1,48 @@
+[project]
+name = "log-error-analyzer"
+version = "0.1.0"
+description = "Cloud Function to analyze error logs and create GitHub issues"
+requires-python = ">=3.12"
+dependencies = [
+    "functions-framework>=3.10.0",
+    "google-cloud-logging>=3.11.0",
+    "google-genai>=1.0.0",
+    "httpx>=0.28.1",
+    "loguru>=0.7.3",
+    "pydantic[email]>=2.12.5",
+    "pydantic-settings>=2.12.0",
+]
+
+[dependency-groups]
+dev = [
+    "freezegun>=1.5.1",
+    "google-cloud-secret-manager>=2.25.0",
+    "mypy>=1.15.0",
+    "pytest>=8.3.5",
+    "pytest-asyncio>=0.26.0",
+    "pytest-cov>=7.0.0",
+    "pytest-mock>=3.14.0",
+    "respx>=0.22.0",
+    "ruff>=0.11.4",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+
+[tool.ruff.lint]
+extend-select = ["PL"]
+ignore = [
+    "PLR2004",
+    "PLR0911",
+    "PLR0912",
+    "PLR0913",
+    "PLR0915",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["PLC0415", "F841"]  # Allow imports inside test functions (TDD pattern), unused variables
+".github/*" = ["E701", "E401", "F401", "PLW2901"]  # Copied scripts, allow style variations
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
