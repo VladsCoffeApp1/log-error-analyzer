@@ -19,7 +19,7 @@ These tests follow Arrange-Act-Assert (AAA) pattern and mock external dependenci
 
 import pytest
 from datetime import datetime, timezone, timedelta
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 from freezegun import freeze_time
 import sys
 import os
@@ -60,11 +60,13 @@ def sample_error_groups():
 
     groups = []
     # Fingerprints must be exactly 12 hex characters
-    for i, (service, error, fingerprint) in enumerate([
-        ("import-delta", "RuntimeError: Connection timeout", "aaa111000001"),
-        ("import-gps", "ValueError: Invalid data format", "bbb222000002"),
-        ("export-geo", "KeyError: missing_key", "ccc333000003"),
-    ]):
+    for i, (service, error, fingerprint) in enumerate(
+        [
+            ("import-delta", "RuntimeError: Connection timeout", "aaa111000001"),
+            ("import-gps", "ValueError: Invalid data format", "bbb222000002"),
+            ("export-geo", "KeyError: missing_key", "ccc333000003"),
+        ]
+    ):
         key = ErrorGroupKey(service_name=service, canonical_error=error)
         group = ErrorGroup(
             key=key,

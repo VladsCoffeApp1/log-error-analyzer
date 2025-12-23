@@ -15,7 +15,7 @@ Track H: Enhanced Gemini tool calling in log-error-analyzer v2.
 
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 import sys
 import os
 
@@ -181,10 +181,7 @@ class TestBuildAnalysisPromptV2:
         # Assert - prompt should ask for disposition classification
         assert "disposition" in prompt.lower()
         # Should mention the possible disposition values
-        assert any(
-            val in prompt.lower()
-            for val in ["actionable", "accepted", "temporary", "resolved"]
-        )
+        assert any(val in prompt.lower() for val in ["actionable", "accepted", "temporary", "resolved"])
 
     def test_build_analysis_prompt_v2_includes_tool_usage_instructions(self, sample_error_group):
         """Test v2 prompt includes instructions for using available tools."""
@@ -197,10 +194,7 @@ class TestBuildAnalysisPromptV2:
         # Assert - prompt should mention tools are available
         assert "tool" in prompt.lower()
         # Should mention specific tools or tool usage guidance
-        assert any(
-            tool in prompt.lower()
-            for tool in ["read_source_file", "search_codebase", "check_if_fixed", "get_git_history"]
-        )
+        assert any(tool in prompt.lower() for tool in ["read_source_file", "search_codebase", "check_if_fixed", "get_git_history"])
 
     def test_build_analysis_prompt_v2_includes_related_files_instruction(self, sample_error_group):
         """Test v2 prompt asks for related files in output."""
@@ -310,7 +304,6 @@ class TestAnalyzeErrorGroupWithToolsHandlesToolCalls:
     ):
         """Test that tool calls from Gemini are executed and results returned."""
         # Arrange
-        from models import GeminiIssueAnalysis
 
         # First call returns tool request, second call returns final analysis
         mock_genai_client.models.generate_content.side_effect = [

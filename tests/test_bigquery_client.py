@@ -16,7 +16,7 @@ These tests verify:
 
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 
 
 # =============================================================================
@@ -96,9 +96,7 @@ class TestEnsureTableExistsCreatesIfMissing:
     """Test ensure_table_exists creates table when it doesn't exist."""
 
     @patch("bigquery_client.bigquery.Client")
-    def test_ensure_table_exists_creates_if_missing(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_ensure_table_exists_creates_if_missing(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test ensure_table_exists calls CREATE TABLE when table is missing."""
         # Arrange
         from bigquery_client import ensure_table_exists
@@ -166,9 +164,7 @@ class TestEnsureTableExistsDoesNothingIfExists:
     """Test ensure_table_exists does nothing when table already exists."""
 
     @patch("bigquery_client.bigquery.Client")
-    def test_ensure_table_exists_does_nothing_if_exists(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_ensure_table_exists_does_nothing_if_exists(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test ensure_table_exists does not create table when it exists."""
         # Arrange
         from bigquery_client import ensure_table_exists
@@ -521,9 +517,7 @@ class TestBulkGetTrackingReturnsDictByFingerprint:
     """Test bulk_get_tracking returns dictionary keyed by fingerprint."""
 
     @patch("bigquery_client.bigquery.Client")
-    def test_bulk_get_tracking_returns_dict_by_fingerprint(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_bulk_get_tracking_returns_dict_by_fingerprint(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test bulk_get_tracking returns dict with fingerprints as keys."""
         # Arrange
         from bigquery_client import bulk_get_tracking
@@ -600,9 +594,7 @@ class TestBulkGetTrackingReturnsDictByFingerprint:
         assert len(result) == 0
 
     @patch("bigquery_client.bigquery.Client")
-    def test_bulk_get_tracking_handles_partial_matches(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_bulk_get_tracking_handles_partial_matches(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test bulk_get_tracking returns only found fingerprints."""
         # Arrange
         from bigquery_client import bulk_get_tracking
@@ -648,9 +640,7 @@ class TestBulkGetTrackingReturnsDictByFingerprint:
         assert "alsonotfound" not in result
 
     @patch("bigquery_client.bigquery.Client")
-    def test_bulk_get_tracking_uses_in_clause(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_bulk_get_tracking_uses_in_clause(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test bulk_get_tracking uses IN clause for multiple fingerprints."""
         # Arrange
         from bigquery_client import bulk_get_tracking
@@ -755,9 +745,7 @@ class TestBigQueryClientErrorHandling:
             )
 
     @patch("bigquery_client.bigquery.Client")
-    def test_ensure_table_exists_handles_permission_error(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_ensure_table_exists_handles_permission_error(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test ensure_table_exists raises exception on permission errors."""
         # Arrange
         from bigquery_client import ensure_table_exists
@@ -785,9 +773,7 @@ class TestBigQueryClientIntegration:
     """Integration tests for bigquery_client functions."""
 
     @patch("bigquery_client.bigquery.Client")
-    def test_full_workflow_ensure_get_upsert(
-        self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id
-    ):
+    def test_full_workflow_ensure_get_upsert(self, mock_client_class, sample_project_id, sample_dataset_id, sample_table_id):
         """Test complete workflow: ensure table, get (none), upsert, get (found)."""
         # Arrange
         from bigquery_client import ensure_table_exists, get_tracking, upsert_tracking
@@ -831,17 +817,11 @@ class TestBigQueryClientIntegration:
         # Act
         ensure_table_exists(sample_project_id, sample_dataset_id, sample_table_id)
 
-        first_result = get_tracking(
-            sample_project_id, sample_dataset_id, sample_table_id, "abc123def456"
-        )
+        first_result = get_tracking(sample_project_id, sample_dataset_id, sample_table_id, "abc123def456")
 
-        upsert_tracking(
-            sample_project_id, sample_dataset_id, sample_table_id, record_data
-        )
+        upsert_tracking(sample_project_id, sample_dataset_id, sample_table_id, record_data)
 
-        second_result = get_tracking(
-            sample_project_id, sample_dataset_id, sample_table_id, "abc123def456"
-        )
+        second_result = get_tracking(sample_project_id, sample_dataset_id, sample_table_id, "abc123def456")
 
         # Assert
         assert first_result is None

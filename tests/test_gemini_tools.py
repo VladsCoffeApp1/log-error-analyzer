@@ -15,7 +15,6 @@ These tests verify:
 
 import pytest
 import httpx
-import respx
 from unittest.mock import MagicMock, patch
 
 
@@ -344,9 +343,7 @@ class TestGeminiToolsConstant:
 class TestExecuteTool:
     """Test execute_tool function."""
 
-    def test_execute_tool_read_source_file_calls_codebase_client(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_file_response
-    ):
+    def test_execute_tool_read_source_file_calls_codebase_client(self, mock_httpx_client, sample_owner, sample_repo, sample_file_response):
         """Test execute_tool dispatches read_source_file to codebase_client."""
         # Arrange
         from gemini_tools import execute_tool
@@ -376,9 +373,7 @@ class TestExecuteTool:
             )
             assert result == sample_file_response
 
-    def test_execute_tool_read_source_file_with_line_range(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_file_response
-    ):
+    def test_execute_tool_read_source_file_with_line_range(self, mock_httpx_client, sample_owner, sample_repo, sample_file_response):
         """Test execute_tool passes line range parameters to read_source_file."""
         # Arrange
         from gemini_tools import execute_tool
@@ -407,9 +402,7 @@ class TestExecuteTool:
                 end_line=20,
             )
 
-    def test_execute_tool_search_codebase_calls_codebase_client(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_search_response
-    ):
+    def test_execute_tool_search_codebase_calls_codebase_client(self, mock_httpx_client, sample_owner, sample_repo, sample_search_response):
         """Test execute_tool dispatches search_codebase to codebase_client."""
         # Arrange
         from gemini_tools import execute_tool
@@ -438,9 +431,7 @@ class TestExecuteTool:
             )
             assert result == sample_search_response
 
-    def test_execute_tool_search_codebase_with_file_pattern(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_search_response
-    ):
+    def test_execute_tool_search_codebase_with_file_pattern(self, mock_httpx_client, sample_owner, sample_repo, sample_search_response):
         """Test execute_tool passes file_pattern to search_codebase."""
         # Arrange
         from gemini_tools import execute_tool
@@ -500,9 +491,7 @@ class TestExecuteTool:
             )
             assert result == sample_git_history_response
 
-    def test_execute_tool_get_git_history_with_since_days(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_git_history_response
-    ):
+    def test_execute_tool_get_git_history_with_since_days(self, mock_httpx_client, sample_owner, sample_repo, sample_git_history_response):
         """Test execute_tool passes since_days to get_git_history."""
         # Arrange
         from gemini_tools import execute_tool
@@ -531,9 +520,7 @@ class TestExecuteTool:
                 limit=10,
             )
 
-    def test_execute_tool_unknown_tool_raises_error(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_unknown_tool_raises_error(self, mock_httpx_client, sample_owner, sample_repo):
         """Test execute_tool raises ValueError for unknown tool name."""
         # Arrange
         from gemini_tools import execute_tool
@@ -554,9 +541,7 @@ class TestExecuteTool:
 class TestExecuteToolCheckIfFixed:
     """Test execute_tool for check_if_fixed tool."""
 
-    def test_execute_tool_check_if_fixed_searches_for_pattern(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_check_if_fixed_searches_for_pattern(self, mock_httpx_client, sample_owner, sample_repo):
         """Test check_if_fixed searches codebase for the error pattern."""
         # Arrange
         from gemini_tools import execute_tool
@@ -584,9 +569,7 @@ class TestExecuteToolCheckIfFixed:
             mock_search.assert_called()
             assert "fixed" in result or "exists" in result or "found" in result
 
-    def test_execute_tool_check_if_fixed_returns_fixed_when_pattern_not_found(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_check_if_fixed_returns_fixed_when_pattern_not_found(self, mock_httpx_client, sample_owner, sample_repo):
         """Test check_if_fixed returns fixed status when pattern not found in code."""
         # Arrange
         from gemini_tools import execute_tool
@@ -615,9 +598,7 @@ class TestExecuteToolCheckIfFixed:
             assert isinstance(result, dict)
             assert "likely_fixed" in result or "fixed" in result
 
-    def test_execute_tool_check_if_fixed_returns_not_fixed_when_pattern_found(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_check_if_fixed_returns_not_fixed_when_pattern_found(self, mock_httpx_client, sample_owner, sample_repo):
         """Test check_if_fixed returns not fixed when pattern still exists in code."""
         # Arrange
         from gemini_tools import execute_tool
@@ -659,9 +640,7 @@ class TestExecuteToolCheckIfFixed:
 class TestExecuteToolErrorHandling:
     """Test execute_tool error handling."""
 
-    def test_execute_tool_propagates_client_errors(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_propagates_client_errors(self, mock_httpx_client, sample_owner, sample_repo):
         """Test execute_tool propagates errors from codebase_client functions."""
         # Arrange
         from gemini_tools import execute_tool
@@ -669,9 +648,7 @@ class TestExecuteToolErrorHandling:
         arguments = {"file_path": "app/main.py"}
 
         with patch("gemini_tools.read_source_file") as mock_read:
-            mock_read.side_effect = httpx.HTTPStatusError(
-                "Server Error", request=MagicMock(), response=MagicMock(status_code=500)
-            )
+            mock_read.side_effect = httpx.HTTPStatusError("Server Error", request=MagicMock(), response=MagicMock(status_code=500))
 
             # Act & Assert
             with pytest.raises(httpx.HTTPStatusError):
@@ -683,9 +660,7 @@ class TestExecuteToolErrorHandling:
                     sample_repo,
                 )
 
-    def test_execute_tool_handles_missing_required_argument(
-        self, mock_httpx_client, sample_owner, sample_repo
-    ):
+    def test_execute_tool_handles_missing_required_argument(self, mock_httpx_client, sample_owner, sample_repo):
         """Test execute_tool handles missing required arguments gracefully."""
         # Arrange
         from gemini_tools import execute_tool
@@ -706,9 +681,7 @@ class TestExecuteToolErrorHandling:
                     sample_repo,
                 )
 
-    def test_execute_tool_returns_dict_result(
-        self, mock_httpx_client, sample_owner, sample_repo, sample_file_response
-    ):
+    def test_execute_tool_returns_dict_result(self, mock_httpx_client, sample_owner, sample_repo, sample_file_response):
         """Test execute_tool always returns a dict result."""
         # Arrange
         from gemini_tools import execute_tool
@@ -769,9 +742,7 @@ class TestToolDefinitionIntegration:
             params = tool["parameters"]
             properties = params.get("properties", {})
             for prop_name, prop_def in properties.items():
-                assert "description" in prop_def, (
-                    f"Tool {tool['name']} parameter '{prop_name}' missing description"
-                )
+                assert "description" in prop_def, f"Tool {tool['name']} parameter '{prop_name}' missing description"
 
     def test_tool_definitions_are_immutable_copy(self):
         """Test that get_tool_definitions returns a copy to prevent mutation."""

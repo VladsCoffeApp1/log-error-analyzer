@@ -20,7 +20,6 @@ import pytest
 import httpx
 import respx
 import base64
-from datetime import datetime, timezone, timedelta
 
 
 # =============================================================================
@@ -240,9 +239,7 @@ class TestReadSourceFile:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/contents/{sample_file_path}"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_contents_api_response)
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_contents_api_response))
 
         client = build_codebase_client(github_token)
 
@@ -274,17 +271,13 @@ class TestReadSourceFile:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/contents/{sample_file_path}"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_contents_api_response)
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_contents_api_response))
 
         client = build_codebase_client(github_token)
 
         # Act - request lines 10-15 (main function)
         try:
-            result = read_source_file(
-                client, sample_owner, sample_repo, sample_file_path, start_line=10, end_line=15
-            )
+            result = read_source_file(client, sample_owner, sample_repo, sample_file_path, start_line=10, end_line=15)
         finally:
             client.close()
 
@@ -314,9 +307,7 @@ class TestReadSourceFile:
         non_existent_path = "app/nonexistent.py"
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/contents/{non_existent_path}"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(404, json={"message": "Not Found"})
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
 
         client = build_codebase_client(github_token)
 
@@ -347,9 +338,7 @@ class TestReadSourceFile:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/contents/{sample_file_path}"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_contents_api_response)
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_contents_api_response))
 
         client = build_codebase_client(github_token)
 
@@ -388,9 +377,7 @@ class TestSearchCodebase:
 
         search_query = "process_data"
 
-        respx.get("https://api.github.com/search/code").mock(
-            return_value=httpx.Response(200, json=sample_search_response)
-        )
+        respx.get("https://api.github.com/search/code").mock(return_value=httpx.Response(200, json=sample_search_response))
 
         client = build_codebase_client(github_token)
 
@@ -424,17 +411,13 @@ class TestSearchCodebase:
         search_query = "process_data"
         file_pattern = "*.py"
 
-        search_route = respx.get("https://api.github.com/search/code").mock(
-            return_value=httpx.Response(200, json=sample_search_response)
-        )
+        search_route = respx.get("https://api.github.com/search/code").mock(return_value=httpx.Response(200, json=sample_search_response))
 
         client = build_codebase_client(github_token)
 
         # Act
         try:
-            result = search_codebase(
-                client, sample_owner, sample_repo, search_query, file_pattern=file_pattern
-            )
+            result = search_codebase(client, sample_owner, sample_repo, search_query, file_pattern=file_pattern)
         finally:
             client.close()
 
@@ -460,9 +443,7 @@ class TestSearchCodebase:
 
         search_query = "ImportError"
 
-        search_route = respx.get("https://api.github.com/search/code").mock(
-            return_value=httpx.Response(200, json=sample_search_response)
-        )
+        search_route = respx.get("https://api.github.com/search/code").mock(return_value=httpx.Response(200, json=sample_search_response))
 
         client = build_codebase_client(github_token)
 
@@ -496,9 +477,7 @@ class TestSearchCodebase:
             "items": [],
         }
 
-        respx.get("https://api.github.com/search/code").mock(
-            return_value=httpx.Response(200, json=empty_response)
-        )
+        respx.get("https://api.github.com/search/code").mock(return_value=httpx.Response(200, json=empty_response))
 
         client = build_codebase_client(github_token)
 
@@ -536,9 +515,7 @@ class TestGetGitHistory:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_commits_response)
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_commits_response))
 
         client = build_codebase_client(github_token)
 
@@ -571,18 +548,14 @@ class TestGetGitHistory:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        commits_route = respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_commits_response)
-        )
+        commits_route = respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_commits_response))
 
         client = build_codebase_client(github_token)
 
         # Act - filter to last 7 days
         try:
             with freeze_time("2024-01-16T12:00:00Z"):
-                result = get_git_history(
-                    client, sample_owner, sample_repo, sample_file_path, since_days=7
-                )
+                result = get_git_history(client, sample_owner, sample_repo, sample_file_path, since_days=7)
         finally:
             client.close()
 
@@ -610,9 +583,7 @@ class TestGetGitHistory:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        commits_route = respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_commits_response)
-        )
+        commits_route = respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_commits_response))
 
         client = build_codebase_client(github_token)
 
@@ -641,9 +612,7 @@ class TestGetGitHistory:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=[])
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(200, json=[]))
 
         client = build_codebase_client(github_token)
 
@@ -671,17 +640,13 @@ class TestGetGitHistory:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        commits_route = respx.get(expected_url).mock(
-            return_value=httpx.Response(200, json=sample_commits_response)
-        )
+        commits_route = respx.get(expected_url).mock(return_value=httpx.Response(200, json=sample_commits_response))
 
         client = build_codebase_client(github_token)
 
         # Act - limit to 10 commits (per_page parameter)
         try:
-            result = get_git_history(
-                client, sample_owner, sample_repo, sample_file_path, limit=10
-            )
+            result = get_git_history(client, sample_owner, sample_repo, sample_file_path, limit=10)
         finally:
             client.close()
 
@@ -779,9 +744,7 @@ class TestCodebaseClientErrorHandling:
             "documentation_url": "https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting",
         }
 
-        respx.get("https://api.github.com/search/code").mock(
-            return_value=httpx.Response(403, json=rate_limit_response)
-        )
+        respx.get("https://api.github.com/search/code").mock(return_value=httpx.Response(403, json=rate_limit_response))
 
         client = build_codebase_client(github_token)
 
@@ -806,9 +769,7 @@ class TestCodebaseClientErrorHandling:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/commits"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(500, json={"message": "Internal Server Error"})
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(500, json={"message": "Internal Server Error"}))
 
         client = build_codebase_client(github_token)
 
@@ -833,9 +794,7 @@ class TestCodebaseClientErrorHandling:
 
         expected_url = f"https://api.github.com/repos/{sample_owner}/{sample_repo}/contents/{sample_file_path}"
 
-        respx.get(expected_url).mock(
-            return_value=httpx.Response(500, json={"message": "Internal Server Error"})
-        )
+        respx.get(expected_url).mock(return_value=httpx.Response(500, json={"message": "Internal Server Error"}))
 
         client = build_codebase_client(github_token)
 

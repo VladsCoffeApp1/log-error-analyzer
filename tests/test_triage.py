@@ -416,7 +416,9 @@ def test_triage_function_signature():
 # =============================================================================
 
 
-def test_triage_always_returns_triage_result_enum(sample_error_group, sample_tracking_accepted, sample_tracking_actionable, sample_tracking_resolved, sample_tracking_temporary):
+def test_triage_always_returns_triage_result_enum(
+    sample_error_group, sample_tracking_accepted, sample_tracking_actionable, sample_tracking_resolved, sample_tracking_temporary
+):
     """
     Test that triage function always returns a TriageResult enum value.
 

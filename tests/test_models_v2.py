@@ -14,7 +14,7 @@ Beads Issue: FIRMS-3zr
 """
 
 import pytest
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from pydantic import ValidationError
 import sys
 import os

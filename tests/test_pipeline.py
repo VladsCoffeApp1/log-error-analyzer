@@ -308,7 +308,9 @@ class TestTimeWindowComputation:
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_computes_start_time_as_end_minus_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
+    def test_computes_start_time_as_end_minus_lookback_hours(
+        self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings
+    ):
         """Test start time is end - lookback_hours."""
         from pipeline import run_daily_log_analysis
 
@@ -332,7 +334,9 @@ class TestTimeWindowComputation:
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_computes_time_window_with_custom_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
+    def test_computes_time_window_with_custom_lookback_hours(
+        self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings
+    ):
         """Test time window with different lookback_hours value."""
         from pipeline import run_daily_log_analysis
 
@@ -369,7 +373,9 @@ class TestFetchErrorEntriesCall:
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_calls_fetch_error_entries_with_project_id(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
+    def test_calls_fetch_error_entries_with_project_id(
+        self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings
+    ):
         """Test fetch_error_entries is called with correct project_id."""
         from pipeline import run_daily_log_analysis
 
@@ -393,7 +399,9 @@ class TestFetchErrorEntriesCall:
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_calls_fetch_error_entries_with_min_severity(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
+    def test_calls_fetch_error_entries_with_min_severity(
+        self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings
+    ):
         """Test fetch_error_entries is called with correct min_severity."""
         from pipeline import run_daily_log_analysis
 
