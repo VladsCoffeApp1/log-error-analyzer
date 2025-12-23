@@ -281,7 +281,7 @@ def run_daily_log_analysis(config: Settings) -> dict:
         tracking_map = {}
 
     # Build clients
-    gemini_client = build_client()
+    gemini_client = build_client(api_key=config.gemini_api_key)
     github_client = build_github_client(token=config.github_token)
 
     # V2: Cost control - limit analyses per run
@@ -359,7 +359,6 @@ def run_daily_log_analysis(config: Settings) -> dict:
                 client=gemini_client,
                 model_name=config.gemini_model,
                 group=group,
-                is_regression=is_regression,
             )
             analyses_count += 1
             summary["groups_analyzed"] += 1

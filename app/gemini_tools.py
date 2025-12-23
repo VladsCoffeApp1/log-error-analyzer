@@ -11,7 +11,7 @@ Tools defined:
 - check_if_fixed: Check if an error pattern has been fixed
 """
 
-import copy
+from google.genai import types
 
 from codebase_client import get_git_history, read_source_file, search_codebase
 
@@ -19,6 +19,7 @@ from codebase_client import get_git_history, read_source_file, search_codebase
 # Tool Definitions for Gemini AI
 # =============================================================================
 
+# Raw dict definitions - used by execute_tool for dispatching
 GEMINI_TOOLS: list[dict] = [
     {
         "name": "read_source_file",
@@ -103,15 +104,67 @@ GEMINI_TOOLS: list[dict] = [
 ]
 
 
-def get_tool_definitions() -> list[dict]:
+def _build_schema_property(prop_def: dict) -> types.Schema:
     """
-    Return a copy of the Gemini tool definitions.
+    Build a types.Schema from a property definition dict.
 
-    Returns a deep copy to prevent mutation of the original definitions.
-
-    :returns: List of tool definition dictionaries compatible with Gemini AI
+    :param prop_def: Property definition dict with type, description, etc.
+    :returns: types.Schema object for the property
     """
-    return copy.deepcopy(GEMINI_TOOLS)
+    type_mapping = {
+        "string": types.Type.STRING,
+        "integer": types.Type.INTEGER,
+        "number": types.Type.NUMBER,
+        "boolean": types.Type.BOOLEAN,
+        "object": types.Type.OBJECT,
+        "array": types.Type.ARRAY,
+    }
+
+    schema_type = type_mapping.get(prop_def.get("type", "string"), types.Type.STRING)
+
+    return types.Schema(
+        type=schema_type,
+        description=prop_def.get("description", ""),
+    )
+
+
+def _build_function_declaration(tool_def: dict) -> types.FunctionDeclaration:
+    """
+    Build a types.FunctionDeclaration from a tool definition dict.
+
+    :param tool_def: Tool definition dict with name, description, parameters
+    :returns: types.FunctionDeclaration object
+    """
+    params = tool_def.get("parameters", {})
+    properties = params.get("properties", {})
+    required = params.get("required", [])
+
+    # Build Schema properties
+    schema_properties = {prop_name: _build_schema_property(prop_def) for prop_name, prop_def in properties.items()}
+
+    return types.FunctionDeclaration(
+        name=tool_def["name"],
+        description=tool_def["description"],
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties=schema_properties,
+            required=required,
+        ),
+    )
+
+
+def get_tool_definitions() -> list[types.Tool]:
+    """
+    Return Gemini-compatible tool definitions using types.Tool format.
+
+    Converts the raw dict definitions to types.Tool with FunctionDeclaration objects
+    that are compatible with the google-genai SDK.
+
+    :returns: List of types.Tool objects for Gemini AI function calling
+    """
+    function_declarations = [_build_function_declaration(tool_def) for tool_def in GEMINI_TOOLS]
+
+    return [types.Tool(function_declarations=function_declarations)]
 
 
 def execute_tool(

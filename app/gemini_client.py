@@ -13,24 +13,41 @@ Functions:
 """
 
 import json
+import os
 
 import httpx
 from google import genai
 from google.genai import types
+from loguru import logger as log
 
 from gemini_tools import execute_tool, get_tool_definitions
 from models import ErrorGroup, GeminiIssueAnalysis
 
 
-def build_client() -> genai.Client:
+def build_client(api_key: str | None = None) -> genai.Client:
     """
     Create and return a configured Gemini AI client.
 
-    Uses Vertex AI configuration for authentication in GCP environments.
+    Priority order:
+    1. Explicit api_key parameter
+    2. GEMINI_API_KEY or GOOGLE_API_KEY environment variable
 
+    :param api_key: Gemini API key (optional, checks env if not provided)
     :returns: Configured genai.Client instance
+    :raises ValueError: If no API key is available
     """
-    return genai.Client()
+    # Priority 1: Explicit API key parameter
+    if api_key:
+        log.info("Using Gemini client with provided API key")
+        return genai.Client(api_key=api_key)
+
+    # Priority 2: Check environment for API key
+    env_api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if env_api_key:
+        log.info("Using Gemini client with API key from environment")
+        return genai.Client(api_key=env_api_key)
+
+    raise ValueError("No Gemini API key available. Set GEMINI_API_KEY or pass api_key parameter.")
 
 
 def build_analysis_prompt(group: ErrorGroup) -> str:
@@ -241,6 +258,55 @@ Respond with structured JSON matching the GeminiIssueAnalysis schema.
     return prompt
 
 
+def _parse_gemini_analysis_response(response) -> GeminiIssueAnalysis:
+    """
+    Parse Gemini response text into GeminiIssueAnalysis.
+
+    When using function calling, we cannot use structured JSON output (response_mime_type).
+    Instead, we parse the text response manually.
+
+    :param response: Gemini API response object
+    :returns: Parsed GeminiIssueAnalysis object
+    :raises ValueError: If response cannot be parsed as valid JSON
+    """
+    # Check if response has a parsed attribute (for backward compatibility in tests)
+    if hasattr(response, "parsed") and response.parsed is not None:
+        return response.parsed
+
+    # Extract text from response
+    if not response.candidates or not response.candidates[0].content or not response.candidates[0].content.parts:
+        raise ValueError("Empty response from Gemini")
+
+    text = ""
+    for part in response.candidates[0].content.parts:
+        if hasattr(part, "text") and part.text:
+            text += part.text
+
+    if not text:
+        raise ValueError("No text content in Gemini response")
+
+    # Parse JSON from text (handle potential markdown code blocks)
+    text = text.strip()
+    if text.startswith("```json"):
+        text = text[7:]  # Remove ```json
+    elif text.startswith("```"):
+        text = text[3:]  # Remove ```
+
+    if text.endswith("```"):
+        text = text[:-3]  # Remove trailing ```
+
+    text = text.strip()
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        log.error(f"Failed to parse Gemini response as JSON: {e}")
+        log.debug(f"Response text was: {text[:500]}...")
+        raise ValueError(f"Failed to parse Gemini response as JSON: {e}")
+
+    return GeminiIssueAnalysis(**data)
+
+
 def analyze_error_group_with_tools(
     client: genai.Client,
     model_name: str,
@@ -255,6 +321,10 @@ def analyze_error_group_with_tools(
 
     This v2 function enables Gemini to call tools (read_source_file, search_codebase,
     etc.) to gather more context before providing its analysis.
+
+    Note: When using function calling, we cannot use response_mime_type='application/json'
+    as Gemini API does not support this combination. Instead, we parse the final
+    text response manually.
 
     :param client: Configured genai.Client instance
     :param model_name: Name of the Gemini model to use (e.g., "gemini-2.5-pro")
@@ -272,17 +342,19 @@ def analyze_error_group_with_tools(
     # Build initial contents
     contents = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
 
+    # Config for tool calling - cannot use response_mime_type with tools
+    # See: https://ai.google.dev/gemini-api/docs/function-calling
+    tool_config = {
+        "tools": tools,
+    }
+
     tool_round = 0
     while tool_round < max_tool_rounds:
-        # Call Gemini with tools (contents as positional arg for test compatibility)
+        # Call Gemini with tools (no response_mime_type or response_schema)
         response = client.models.generate_content(
-            model_name,
-            contents,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": GeminiIssueAnalysis,
-            },
-            tools=tools,
+            model=model_name,
+            contents=contents,
+            config=tool_config,
         )
 
         # Check if response contains a tool call
@@ -328,19 +400,14 @@ def analyze_error_group_with_tools(
                 tool_round += 1
                 continue
 
-        # No tool call - return the parsed response
-        return response.parsed
+        # No tool call - parse and return the response
+        return _parse_gemini_analysis_response(response)
 
-    # Max rounds reached - make one final call without expecting more tools
-    # Force a response by making one more call (contents as positional arg for test compatibility)
+    # Max rounds reached - make one final call without tools to get final analysis
     final_response = client.models.generate_content(
-        model_name,
-        contents,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": GeminiIssueAnalysis,
-        },
-        tools=tools,
+        model=model_name,
+        contents=contents,
+        config=tool_config,
     )
 
-    return final_response.parsed
+    return _parse_gemini_analysis_response(final_response)

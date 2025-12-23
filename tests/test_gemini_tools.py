@@ -2,11 +2,11 @@
 Tests for gemini_tools module (TDD - written BEFORE implementation).
 
 Tests the following functions:
-- get_tool_definitions: Returns Gemini-compatible tool definitions
+- get_tool_definitions: Returns Gemini-compatible tool definitions (types.Tool format)
 - execute_tool: Executes a tool by name with given arguments
 
 These tests verify:
-1. Tool definitions have correct structure for Gemini AI
+1. Tool definitions have correct structure for Gemini AI (types.Tool with FunctionDeclarations)
 2. All required tools are defined (read_source_file, search_codebase, get_git_history, check_if_fixed)
 3. Tool definitions have required fields (name, description, parameters)
 4. execute_tool dispatches correctly to codebase_client functions
@@ -16,6 +16,8 @@ These tests verify:
 import pytest
 import httpx
 from unittest.mock import MagicMock, patch
+
+from google.genai import types
 
 
 # =============================================================================
@@ -93,6 +95,30 @@ def sample_git_history_response():
 
 
 # =============================================================================
+# Helper Functions
+# =============================================================================
+
+
+def get_all_function_declarations(tools: list[types.Tool]) -> list[types.FunctionDeclaration]:
+    """Extract all FunctionDeclarations from a list of types.Tool."""
+    declarations = []
+    for tool in tools:
+        if tool.function_declarations:
+            declarations.extend(tool.function_declarations)
+    return declarations
+
+
+def get_function_by_name(tools: list[types.Tool], name: str) -> types.FunctionDeclaration | None:
+    """Find a FunctionDeclaration by name from a list of types.Tool."""
+    for tool in tools:
+        if tool.function_declarations:
+            for decl in tool.function_declarations:
+                if decl.name == name:
+                    return decl
+    return None
+
+
+# =============================================================================
 # get_tool_definitions Tests
 # =============================================================================
 
@@ -101,7 +127,7 @@ class TestGetToolDefinitions:
     """Test get_tool_definitions function."""
 
     def test_get_tool_definitions_returns_list(self):
-        """Test get_tool_definitions returns a list of tool definitions."""
+        """Test get_tool_definitions returns a list of types.Tool."""
         # Arrange
         from gemini_tools import get_tool_definitions
 
@@ -111,6 +137,7 @@ class TestGetToolDefinitions:
         # Assert
         assert isinstance(result, list)
         assert len(result) > 0
+        assert all(isinstance(t, types.Tool) for t in result)
 
     def test_get_tool_definitions_has_read_source_file(self):
         """Test that read_source_file tool is defined."""
@@ -119,10 +146,11 @@ class TestGetToolDefinitions:
 
         # Act
         tools = get_tool_definitions()
-        tool_names = [tool["name"] for tool in tools]
+        func = get_function_by_name(tools, "read_source_file")
 
         # Assert
-        assert "read_source_file" in tool_names
+        assert func is not None
+        assert func.name == "read_source_file"
 
     def test_get_tool_definitions_has_search_codebase(self):
         """Test that search_codebase tool is defined."""
@@ -131,10 +159,11 @@ class TestGetToolDefinitions:
 
         # Act
         tools = get_tool_definitions()
-        tool_names = [tool["name"] for tool in tools]
+        func = get_function_by_name(tools, "search_codebase")
 
         # Assert
-        assert "search_codebase" in tool_names
+        assert func is not None
+        assert func.name == "search_codebase"
 
     def test_get_tool_definitions_has_get_git_history(self):
         """Test that get_git_history tool is defined."""
@@ -143,10 +172,11 @@ class TestGetToolDefinitions:
 
         # Act
         tools = get_tool_definitions()
-        tool_names = [tool["name"] for tool in tools]
+        func = get_function_by_name(tools, "get_git_history")
 
         # Assert
-        assert "get_git_history" in tool_names
+        assert func is not None
+        assert func.name == "get_git_history"
 
     def test_get_tool_definitions_has_check_if_fixed(self):
         """Test that check_if_fixed tool is defined."""
@@ -155,38 +185,40 @@ class TestGetToolDefinitions:
 
         # Act
         tools = get_tool_definitions()
-        tool_names = [tool["name"] for tool in tools]
+        func = get_function_by_name(tools, "check_if_fixed")
 
         # Assert
-        assert "check_if_fixed" in tool_names
+        assert func is not None
+        assert func.name == "check_if_fixed"
 
     def test_tool_definition_has_required_fields(self):
-        """Test that each tool definition has name, description, and parameters."""
+        """Test that each FunctionDeclaration has name, description, and parameters."""
         # Arrange
         from gemini_tools import get_tool_definitions
 
-        required_fields = ["name", "description", "parameters"]
-
         # Act
         tools = get_tool_definitions()
+        declarations = get_all_function_declarations(tools)
 
         # Assert
-        for tool in tools:
-            for field in required_fields:
-                assert field in tool, f"Tool {tool.get('name', 'unknown')} missing field: {field}"
+        for decl in declarations:
+            assert decl.name is not None, "FunctionDeclaration missing name"
+            assert decl.description is not None, f"Function {decl.name} missing description"
+            assert decl.parameters is not None, f"Function {decl.name} missing parameters"
 
     def test_tool_definitions_have_non_empty_descriptions(self):
-        """Test that all tool definitions have non-empty descriptions."""
+        """Test that all FunctionDeclarations have non-empty descriptions."""
         # Arrange
         from gemini_tools import get_tool_definitions
 
         # Act
         tools = get_tool_definitions()
+        declarations = get_all_function_declarations(tools)
 
         # Assert
-        for tool in tools:
-            assert tool["description"], f"Tool {tool['name']} has empty description"
-            assert len(tool["description"]) > 10, f"Tool {tool['name']} description too short"
+        for decl in declarations:
+            assert decl.description, f"Function {decl.name} has empty description"
+            assert len(decl.description) > 10, f"Function {decl.name} description too short"
 
 
 class TestToolDefinitionParameters:
@@ -199,12 +231,13 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        read_file_tool = next(t for t in tools if t["name"] == "read_source_file")
-        params = read_file_tool["parameters"]
+        func = get_function_by_name(tools, "read_source_file")
+        params = func.parameters
 
         # Assert
-        assert "properties" in params
-        assert "file_path" in params["properties"]
+        assert params is not None
+        assert params.properties is not None
+        assert "file_path" in params.properties
 
     def test_read_source_file_has_optional_line_parameters(self):
         """Test read_source_file tool has optional start_line and end_line parameters."""
@@ -213,14 +246,14 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        read_file_tool = next(t for t in tools if t["name"] == "read_source_file")
-        params = read_file_tool["parameters"]
+        func = get_function_by_name(tools, "read_source_file")
+        params = func.parameters
 
         # Assert
-        assert "start_line" in params["properties"]
-        assert "end_line" in params["properties"]
+        assert "start_line" in params.properties
+        assert "end_line" in params.properties
         # These should be optional (not in required list)
-        required = params.get("required", [])
+        required = params.required or []
         assert "start_line" not in required
         assert "end_line" not in required
 
@@ -231,12 +264,13 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        search_tool = next(t for t in tools if t["name"] == "search_codebase")
-        params = search_tool["parameters"]
+        func = get_function_by_name(tools, "search_codebase")
+        params = func.parameters
 
         # Assert
-        assert "properties" in params
-        assert "query" in params["properties"]
+        assert params is not None
+        assert params.properties is not None
+        assert "query" in params.properties
 
     def test_search_codebase_has_optional_file_pattern(self):
         """Test search_codebase tool has optional file_pattern parameter."""
@@ -245,12 +279,12 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        search_tool = next(t for t in tools if t["name"] == "search_codebase")
-        params = search_tool["parameters"]
+        func = get_function_by_name(tools, "search_codebase")
+        params = func.parameters
 
         # Assert
-        assert "file_pattern" in params["properties"]
-        required = params.get("required", [])
+        assert "file_pattern" in params.properties
+        required = params.required or []
         assert "file_pattern" not in required
 
     def test_get_git_history_has_file_path_parameter(self):
@@ -260,12 +294,13 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        history_tool = next(t for t in tools if t["name"] == "get_git_history")
-        params = history_tool["parameters"]
+        func = get_function_by_name(tools, "get_git_history")
+        params = func.parameters
 
         # Assert
-        assert "properties" in params
-        assert "file_path" in params["properties"]
+        assert params is not None
+        assert params.properties is not None
+        assert "file_path" in params.properties
 
     def test_get_git_history_has_optional_since_days(self):
         """Test get_git_history tool has optional since_days parameter."""
@@ -274,12 +309,12 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        history_tool = next(t for t in tools if t["name"] == "get_git_history")
-        params = history_tool["parameters"]
+        func = get_function_by_name(tools, "get_git_history")
+        params = func.parameters
 
         # Assert
-        assert "since_days" in params["properties"]
-        required = params.get("required", [])
+        assert "since_days" in params.properties
+        required = params.required or []
         assert "since_days" not in required
 
     def test_check_if_fixed_has_error_pattern_parameter(self):
@@ -289,12 +324,13 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        check_tool = next(t for t in tools if t["name"] == "check_if_fixed")
-        params = check_tool["parameters"]
+        func = get_function_by_name(tools, "check_if_fixed")
+        params = func.parameters
 
         # Assert
-        assert "properties" in params
-        assert "error_pattern" in params["properties"]
+        assert params is not None
+        assert params.properties is not None
+        assert "error_pattern" in params.properties
 
     def test_check_if_fixed_has_file_path_parameter(self):
         """Test check_if_fixed tool has file_path parameter."""
@@ -303,11 +339,11 @@ class TestToolDefinitionParameters:
 
         # Act
         tools = get_tool_definitions()
-        check_tool = next(t for t in tools if t["name"] == "check_if_fixed")
-        params = check_tool["parameters"]
+        func = get_function_by_name(tools, "check_if_fixed")
+        params = func.parameters
 
         # Assert
-        assert "file_path" in params["properties"]
+        assert "file_path" in params.properties
 
 
 class TestGeminiToolsConstant:
@@ -327,12 +363,14 @@ class TestGeminiToolsConstant:
         from gemini_tools import GEMINI_TOOLS, get_tool_definitions
 
         # Act
-        definitions = get_tool_definitions()
+        tools = get_tool_definitions()
+        declarations = get_all_function_declarations(tools)
+        func_names = {decl.name for decl in declarations}
+        dict_names = {tool["name"] for tool in GEMINI_TOOLS}
 
-        # Assert - both should have same tools
-        assert len(GEMINI_TOOLS) == len(definitions)
-        for tool in GEMINI_TOOLS:
-            assert tool in definitions
+        # Assert - both should have same tool names
+        assert len(GEMINI_TOOLS) == len(declarations)
+        assert func_names == dict_names
 
 
 # =============================================================================
@@ -712,22 +750,22 @@ class TestExecuteToolErrorHandling:
 class TestToolDefinitionIntegration:
     """Integration tests for tool definitions."""
 
-    def test_all_tools_have_valid_json_schema_parameters(self):
-        """Test that all tool parameters follow JSON Schema format."""
+    def test_all_tools_have_valid_schema_parameters(self):
+        """Test that all tool parameters follow types.Schema format."""
         # Arrange
         from gemini_tools import get_tool_definitions
 
         # Act
         tools = get_tool_definitions()
+        declarations = get_all_function_declarations(tools)
 
         # Assert
-        for tool in tools:
-            params = tool["parameters"]
-            # JSON Schema should have 'type' field
-            assert "type" in params, f"Tool {tool['name']} parameters missing 'type'"
-            assert params["type"] == "object", f"Tool {tool['name']} parameters type should be 'object'"
+        for decl in declarations:
+            params = decl.parameters
+            # Should have type OBJECT
+            assert params.type == types.Type.OBJECT, f"Function {decl.name} parameters type should be OBJECT"
             # Should have 'properties' for object type
-            assert "properties" in params, f"Tool {tool['name']} missing 'properties'"
+            assert params.properties is not None, f"Function {decl.name} missing properties"
 
     def test_tool_parameter_descriptions_exist(self):
         """Test that tool parameters have descriptions for Gemini AI context."""
@@ -736,16 +774,17 @@ class TestToolDefinitionIntegration:
 
         # Act
         tools = get_tool_definitions()
+        declarations = get_all_function_declarations(tools)
 
         # Assert
-        for tool in tools:
-            params = tool["parameters"]
-            properties = params.get("properties", {})
-            for prop_name, prop_def in properties.items():
-                assert "description" in prop_def, f"Tool {tool['name']} parameter '{prop_name}' missing description"
+        for decl in declarations:
+            params = decl.parameters
+            properties = params.properties or {}
+            for prop_name, prop_schema in properties.items():
+                assert prop_schema.description is not None, f"Function {decl.name} parameter '{prop_name}' missing description"
 
-    def test_tool_definitions_are_immutable_copy(self):
-        """Test that get_tool_definitions returns a copy to prevent mutation."""
+    def test_tool_definitions_return_new_objects(self):
+        """Test that get_tool_definitions returns new objects each time."""
         # Arrange
         from gemini_tools import get_tool_definitions
 
@@ -753,8 +792,5 @@ class TestToolDefinitionIntegration:
         tools1 = get_tool_definitions()
         tools2 = get_tool_definitions()
 
-        # Modify first copy
-        tools1[0]["name"] = "modified_name"
-
-        # Assert - second copy should be unaffected
-        assert tools2[0]["name"] != "modified_name"
+        # Assert - should be different object instances
+        assert tools1 is not tools2

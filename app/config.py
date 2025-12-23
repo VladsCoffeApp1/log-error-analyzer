@@ -20,21 +20,22 @@ from pydantic import EmailStr, Field, model_validator
 from pydantic_settings import BaseSettings
 
 
-def _get_github_token_from_secret_manager(project_id: str) -> Optional[str]:
+def _get_secret_from_secret_manager(project_id: str, secret_id: str) -> Optional[str]:
     """
-    Fetch GitHub token from Google Cloud Secret Manager.
+    Fetch a secret from Google Cloud Secret Manager.
 
     :param project_id: Google Cloud project ID
-    :returns: GitHub token string if found, None otherwise
+    :param secret_id: The ID of the secret to fetch
+    :returns: Secret value string if found, None otherwise
     """
     try:
         client = secretmanager.SecretManagerServiceClient()
-        secret_name = f"projects/{project_id}/secrets/GITHUB_TOKEN/versions/latest"
-        log.info("Fetching GITHUB_TOKEN from Secret Manager...")
+        secret_name = f"projects/{project_id}/secrets/{secret_id}/versions/latest"
+        log.info(f"Fetching {secret_id} from Secret Manager...")
         response = client.access_secret_version(name=secret_name)
         return response.payload.data.decode("UTF-8")
     except Exception as e:
-        log.debug(f"Could not fetch GITHUB_TOKEN from Secret Manager: {e}")
+        log.debug(f"Could not fetch {secret_id} from Secret Manager: {e}")
         return None
 
 
@@ -66,6 +67,9 @@ class Settings(BaseSettings):
     github_repo_owner: str = Field(default="VladsCoffeApp1", alias="GITHUB_REPO_OWNER")
     github_repo_name: str = Field(default="log-error-analyzer", alias="GITHUB_REPO_NAME")
 
+    # Gemini API key (for direct API access instead of Vertex AI)
+    gemini_api_key: Optional[str] = Field(default=None, alias="GEMINI_API_KEY")
+
     # BigQuery settings
     bigquery_dataset: str = Field(default="error_tracking", alias="BIGQUERY_DATASET")
     bigquery_error_table: str = Field(default="error_tracking", alias="BIGQUERY_ERROR_TABLE")
@@ -79,16 +83,21 @@ class Settings(BaseSettings):
         """
         Fetch secrets from Secret Manager if not provided in environment.
 
-        This validator attempts to fetch the GITHUB_TOKEN from Secret Manager
-        if it was not provided via environment variable. Unlike other required
-        secrets, github_token remains None if not available.
+        This validator attempts to fetch secrets from Secret Manager
+        if they were not provided via environment variables.
+        Secrets fetched: GITHUB_TOKEN, GEMINI_API_KEY.
 
         :returns: Settings instance with secrets populated
         """
         if not self.github_token:
-            secret_value = _get_github_token_from_secret_manager(self.project_id)
+            secret_value = _get_secret_from_secret_manager(self.project_id, "GITHUB_TOKEN")
             if secret_value:
                 object.__setattr__(self, "github_token", secret_value)
+
+        if not self.gemini_api_key:
+            secret_value = _get_secret_from_secret_manager(self.project_id, "GEMINI_API_KEY")
+            if secret_value:
+                object.__setattr__(self, "gemini_api_key", secret_value)
 
         return self
 

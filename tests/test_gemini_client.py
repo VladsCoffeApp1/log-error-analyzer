@@ -137,28 +137,41 @@ class TestBuildClient:
             # Act
             from gemini_client import build_client
 
-            result = build_client()
+            result = build_client(api_key="test-api-key")
 
             # Assert
             assert result == mock_client_instance
-            mock_genai.Client.assert_called_once()
+            mock_genai.Client.assert_called_once_with(api_key="test-api-key")
 
-    def test_build_client_uses_vertex_ai_configuration(self):
-        """Test build_client configures for Vertex AI."""
+    def test_build_client_uses_environment_api_key(self):
+        """Test build_client uses API key from environment when not provided explicitly."""
         # Arrange
         with patch("gemini_client.genai") as mock_genai:
-            mock_client_instance = MagicMock()
-            mock_genai.Client.return_value = mock_client_instance
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "env-api-key"}):
+                mock_client_instance = MagicMock()
+                mock_genai.Client.return_value = mock_client_instance
 
-            # Act
-            from gemini_client import build_client
+                # Act
+                from gemini_client import build_client
 
-            result = build_client()
+                result = build_client()
 
-            # Assert
-            call_kwargs = mock_genai.Client.call_args
-            # Client should be called with vertexai=True
-            assert call_kwargs is not None
+                # Assert
+                assert result == mock_client_instance
+                mock_genai.Client.assert_called_once_with(api_key="env-api-key")
+
+    def test_build_client_raises_without_api_key(self):
+        """Test build_client raises ValueError when no API key is available."""
+        # Arrange - ensure no API keys in environment
+        with patch.dict(os.environ, {}, clear=True):
+            # Remove any existing API key env vars
+            env_without_keys = {k: v for k, v in os.environ.items() if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY")}
+            with patch.dict(os.environ, env_without_keys, clear=True):
+                # Act & Assert
+                from gemini_client import build_client
+
+                with pytest.raises(ValueError, match="No Gemini API key available"):
+                    build_client()
 
 
 # =============================================================================
@@ -428,7 +441,7 @@ class TestGeminiClientIntegration:
             # Act
             from gemini_client import build_client, build_analysis_prompt, analyze_error_group
 
-            client = build_client()
+            client = build_client(api_key="test-api-key")
             prompt = build_analysis_prompt(sample_error_group)
             result = analyze_error_group(client, "gemini-2.5-pro", sample_error_group)
 
