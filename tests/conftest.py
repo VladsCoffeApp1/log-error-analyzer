@@ -9,6 +9,11 @@ import sys
 import os
 from unittest.mock import MagicMock
 
+# Mock google.cloud.secretmanager before importing config module
+# This is needed because the google-cloud-secret-manager package may not be installed locally
+mock_secretmanager = MagicMock()
+sys.modules["google.cloud.secretmanager"] = mock_secretmanager
+
 # Add app directory to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 

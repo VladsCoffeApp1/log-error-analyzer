@@ -658,3 +658,191 @@ class TestSettingsEmptyValues:
         except ValidationError:
             # This is the stricter, preferred behavior
             pass
+
+
+class TestBigQuerySettings:
+    """Test BigQuery configuration settings (TDD - tests written before implementation)."""
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_has_bigquery_dataset_setting(self):
+        """Test Settings has bigquery_dataset field."""
+        from config import Settings
+
+        settings = Settings()
+
+        # Verify the field exists
+        assert hasattr(settings, "bigquery_dataset")
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_bigquery_dataset_default(self):
+        """Test bigquery_dataset defaults to 'error_tracking' when not specified."""
+        from config import Settings
+
+        settings = Settings()
+
+        assert settings.bigquery_dataset == "error_tracking"
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_has_bigquery_table_setting(self):
+        """Test Settings has bigquery_error_table field."""
+        from config import Settings
+
+        settings = Settings()
+
+        # Verify the field exists
+        assert hasattr(settings, "bigquery_error_table")
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_bigquery_table_default(self):
+        """Test bigquery_error_table defaults to 'error_tracking' when not specified."""
+        from config import Settings
+
+        settings = Settings()
+
+        assert settings.bigquery_error_table == "error_tracking"
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+            "BIGQUERY_DATASET": "custom_dataset",
+        },
+        clear=True,
+    )
+    def test_config_loads_bigquery_dataset_from_env(self):
+        """Test bigquery_dataset loads from BIGQUERY_DATASET environment variable."""
+        from config import Settings
+
+        settings = Settings()
+
+        assert settings.bigquery_dataset == "custom_dataset"
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+            "BIGQUERY_ERROR_TABLE": "custom_table",
+        },
+        clear=True,
+    )
+    def test_config_loads_bigquery_table_from_env(self):
+        """Test bigquery_error_table loads from BIGQUERY_ERROR_TABLE environment variable."""
+        from config import Settings
+
+        settings = Settings()
+
+        assert settings.bigquery_error_table == "custom_table"
+
+
+class TestCodebaseSettings:
+    """Test codebase repository configuration settings (TDD - tests written before implementation)."""
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_has_codebase_repo_owner_setting(self):
+        """Test Settings has codebase_repo_owner field."""
+        from config import Settings
+
+        settings = Settings()
+
+        # Verify the field exists
+        assert hasattr(settings, "codebase_repo_owner")
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+        },
+        clear=True,
+    )
+    def test_config_has_codebase_repo_name_setting(self):
+        """Test Settings has codebase_repo_name field."""
+        from config import Settings
+
+        settings = Settings()
+
+        # Verify the field exists
+        assert hasattr(settings, "codebase_repo_name")
+
+    @patch.dict(
+        os.environ,
+        {
+            "SERVICE_NAME": "log-error-analyzer",
+            "PROJECT_ID": "test-project",
+            "REGION": "us-central1",
+            "TIMEOUT": "60",
+            "RUNTIME_SERVICE_ACCOUNT_EMAIL": "test@test-project.iam.gserviceaccount.com",
+            "CODEBASE_REPO_OWNER": "CustomOwner",
+            "CODEBASE_REPO_NAME": "custom-repo",
+        },
+        clear=True,
+    )
+    def test_config_loads_codebase_settings_from_env(self):
+        """Test codebase settings load from environment variables."""
+        from config import Settings
+
+        settings = Settings()
+
+        assert settings.codebase_repo_owner == "CustomOwner"
+        assert settings.codebase_repo_name == "custom-repo"

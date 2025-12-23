@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     github_repo_owner: str = Field(default="VladsCoffeApp1", alias="GITHUB_REPO_OWNER")
     github_repo_name: str = Field(default="log-error-analyzer", alias="GITHUB_REPO_NAME")
 
+    # BigQuery settings
+    bigquery_dataset: str = Field(default="error_tracking", alias="BIGQUERY_DATASET")
+    bigquery_error_table: str = Field(default="error_tracking", alias="BIGQUERY_ERROR_TABLE")
+
+    # Codebase settings (for fetching source code context)
+    codebase_repo_owner: str = Field(default="Defmon3", alias="CODEBASE_REPO_OWNER")
+    codebase_repo_name: str = Field(default="cloud-functions-meta", alias="CODEBASE_REPO_NAME")
+
     @model_validator(mode="after")
     def fetch_secrets_from_secret_manager(self) -> "Settings":
         """
