@@ -4,18 +4,22 @@ Tests for run_daily_log_analysis orchestration function in pipeline.py.
 TDD tests written BEFORE implementation. These tests verify:
 - run_daily_log_analysis: Orchestrates the full daily log analysis pipeline
 
-The orchestration function:
-1. Computes time window: end=now, start=end - lookback_hours
+The orchestration function (v2):
+1. Computes time window using get_error_time_window()
 2. Calls fetch_error_entries to get logs
 3. Calls parse_log_entry for each entry
 4. Calls group_errors to group entries
-5. For each ErrorGroup:
-   - Calls analyze_error_group with Gemini
+5. Calls ensure_table_exists() for BigQuery tracking table
+6. Calls bulk_get_tracking() for existing tracking records
+7. For each ErrorGroup:
+   - Calls triage() to determine action
+   - If ANALYZE_NEW/ANALYZE_REGRESSION: Calls analyze_error_group with Gemini
    - If should_open_issue or should_append_comment:
      - Calls find_existing_issue_by_fingerprint
      - If found and should_append_comment: append_comment_to_issue
      - If not found and should_open_issue: create_issue with formatted body
-6. Returns summary dict with: logs_fetched, groups_found, issues_created, issues_updated
+   - Calls upsert_tracking() to update BigQuery
+8. Returns summary dict with: logs_fetched, groups_found, issues_created, issues_updated
 
 These tests follow Arrange-Act-Assert (AAA) pattern and cover:
 1. Happy path scenarios
@@ -35,6 +39,9 @@ import os
 # Add app directory to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
+# Import TriageResult for v2 mocking
+from models import TriageResult
+
 
 # =============================================================================
 # Fixtures
@@ -43,15 +50,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 @pytest.fixture
 def mock_settings():
-    """Create a mock Settings object for testing."""
+    """Create a mock Settings object for testing (v2 compatible)."""
     settings = MagicMock()
     settings.project_id = "test-project"
     settings.log_lookback_hours = 24
+    settings.log_skip_recent_hours = 1  # v2: skip recent hour
     settings.log_severity_min = "ERROR"
     settings.gemini_model = "gemini-2.5-flash"
     settings.github_token = "ghp_test_token_abc123"
     settings.github_repo_owner = "TestOwner"
     settings.github_repo_name = "test-repo"
+    # v2: BigQuery tracking config
+    settings.bigquery_dataset = "error_tracking"
+    settings.bigquery_error_table = "error_tracking"
+    settings.max_analyses_per_run = 10  # v2: cost control limit
     return settings
 
 
@@ -268,14 +280,18 @@ class TestTimeWindowComputation:
     """Test run_daily_log_analysis computes correct time window."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_computes_end_time_as_now(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
-        """Test end time is set to current time (now)."""
+    def test_computes_end_time_as_now(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
+        """Test end time is set to current time (now) via get_error_time_window."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        expected_end = datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc)
+        expected_start = datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc)
+        mock_get_time_window.return_value = (expected_start, expected_end)
         mock_fetch.return_value = []
         mock_settings.log_lookback_hours = 24
 
@@ -285,18 +301,21 @@ class TestTimeWindowComputation:
         # Assert
         call_kwargs = mock_fetch.call_args.kwargs
         end_time = call_kwargs.get("end")
-        expected_end = datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc)
         assert end_time == expected_end
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_computes_start_time_as_end_minus_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
+    def test_computes_start_time_as_end_minus_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
         """Test start time is end - lookback_hours."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        expected_end = datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc)
+        expected_start = datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc)
+        mock_get_time_window.return_value = (expected_start, expected_end)
         mock_fetch.return_value = []
         mock_settings.log_lookback_hours = 24
 
@@ -306,18 +325,22 @@ class TestTimeWindowComputation:
         # Assert
         call_kwargs = mock_fetch.call_args.kwargs
         start_time = call_kwargs.get("start")
-        expected_start = datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc)
         assert start_time == expected_start
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_computes_time_window_with_custom_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
+    def test_computes_time_window_with_custom_lookback_hours(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
         """Test time window with different lookback_hours value."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        # With 48 hour lookback
+        expected_end = datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc)
+        expected_start = datetime(2024, 1, 13, 14, 0, 0, tzinfo=timezone.utc)
+        mock_get_time_window.return_value = (expected_start, expected_end)
         mock_fetch.return_value = []
         mock_settings.log_lookback_hours = 48  # 2 days
 
@@ -328,9 +351,6 @@ class TestTimeWindowComputation:
         call_kwargs = mock_fetch.call_args.kwargs
         start_time = call_kwargs.get("start")
         end_time = call_kwargs.get("end")
-
-        expected_end = datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc)
-        expected_start = datetime(2024, 1, 13, 14, 0, 0, tzinfo=timezone.utc)
 
         assert start_time == expected_start
         assert end_time == expected_end
@@ -345,14 +365,19 @@ class TestFetchErrorEntriesCall:
     """Test run_daily_log_analysis calls fetch_error_entries correctly."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_calls_fetch_error_entries_with_project_id(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
+    def test_calls_fetch_error_entries_with_project_id(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
         """Test fetch_error_entries is called with correct project_id."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_settings.project_id = "my-test-project"
 
@@ -364,14 +389,19 @@ class TestFetchErrorEntriesCall:
         assert call_kwargs.get("project_id") == "my-test-project"
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_calls_fetch_error_entries_with_min_severity(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
+    def test_calls_fetch_error_entries_with_min_severity(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
         """Test fetch_error_entries is called with correct min_severity."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_settings.log_severity_min = "WARNING"
 
@@ -383,14 +413,19 @@ class TestFetchErrorEntriesCall:
         assert call_kwargs.get("min_severity") == "WARNING"
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.fetch_error_entries")
     @patch("pipeline.build_github_client")
     @patch("pipeline.build_client")
-    def test_calls_fetch_error_entries_once(self, mock_build_gemini, mock_build_github, mock_fetch, mock_settings):
+    def test_calls_fetch_error_entries_once(self, mock_build_gemini, mock_build_github, mock_fetch, mock_get_time_window, mock_settings):
         """Test fetch_error_entries is called exactly once."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
 
         # Act
@@ -409,6 +444,7 @@ class TestGroupingEntries:
     """Test run_daily_log_analysis groups log entries correctly."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
     @patch("pipeline.fetch_error_entries")
@@ -421,6 +457,7 @@ class TestGroupingEntries:
         mock_fetch,
         mock_parse,
         mock_group,
+        mock_get_time_window,
         mock_settings,
         sample_raw_log_entries,
         sample_log_entries,
@@ -429,6 +466,10 @@ class TestGroupingEntries:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = sample_raw_log_entries
         mock_parse.side_effect = sample_log_entries
         mock_group.return_value = []
@@ -440,6 +481,7 @@ class TestGroupingEntries:
         assert mock_parse.call_count == len(sample_raw_log_entries)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
     @patch("pipeline.fetch_error_entries")
@@ -452,6 +494,7 @@ class TestGroupingEntries:
         mock_fetch,
         mock_parse,
         mock_group,
+        mock_get_time_window,
         mock_settings,
         sample_raw_log_entries,
         sample_log_entries,
@@ -460,6 +503,10 @@ class TestGroupingEntries:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = sample_raw_log_entries
         mock_parse.side_effect = sample_log_entries
         mock_group.return_value = []
@@ -482,6 +529,11 @@ class TestGeminiAnalysisCall:
     """Test run_daily_log_analysis calls Gemini for each error group."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -496,16 +548,27 @@ class TestGeminiAnalysisCall:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
     ):
-        """Test analyze_error_group is called for each ErrorGroup."""
+        """Test analyze_error_group is called for each ErrorGroup (that needs analysis)."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW  # All groups need analysis
         mock_analyze.return_value = sample_gemini_analysis_no_action
 
         # Act
@@ -515,6 +578,11 @@ class TestGeminiAnalysisCall:
         assert mock_analyze.call_count == len(sample_error_groups)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -529,6 +597,11 @@ class TestGeminiAnalysisCall:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -537,8 +610,14 @@ class TestGeminiAnalysisCall:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]  # Just one group
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
         mock_settings.gemini_model = "gemini-2.5-pro"
 
@@ -551,6 +630,11 @@ class TestGeminiAnalysisCall:
         assert "gemini-2.5-pro" in str(call_args)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -565,6 +649,11 @@ class TestGeminiAnalysisCall:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -573,8 +662,14 @@ class TestGeminiAnalysisCall:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
 
         # Act
@@ -582,8 +677,8 @@ class TestGeminiAnalysisCall:
 
         # Assert
         call_args = mock_analyze.call_args
-        # ErrorGroup should be third positional arg or in kwargs
-        assert sample_error_groups[0] in call_args[0] or sample_error_groups[0] in call_args.kwargs.values()
+        # ErrorGroup should be in kwargs as 'group'
+        assert call_args.kwargs.get("group") == sample_error_groups[0]
 
 
 # =============================================================================
@@ -595,6 +690,11 @@ class TestIssueCreation:
     """Test run_daily_log_analysis creates new issues correctly."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -613,6 +713,11 @@ class TestIssueCreation:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -622,8 +727,14 @@ class TestIssueCreation:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]  # One group
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None  # No existing issue
         mock_create.return_value = sample_created_issue
@@ -635,6 +746,11 @@ class TestIssueCreation:
         mock_create.assert_called_once()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -653,6 +769,11 @@ class TestIssueCreation:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -662,8 +783,14 @@ class TestIssueCreation:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None
         mock_create.return_value = sample_created_issue
@@ -676,6 +803,11 @@ class TestIssueCreation:
         assert call_kwargs.get("title") == sample_gemini_analysis_open_issue.title
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -694,6 +826,11 @@ class TestIssueCreation:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -703,8 +840,14 @@ class TestIssueCreation:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None
         mock_create.return_value = sample_created_issue
@@ -718,6 +861,11 @@ class TestIssueCreation:
         assert sample_error_groups[0].fingerprint in body
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -736,6 +884,11 @@ class TestIssueCreation:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -745,8 +898,14 @@ class TestIssueCreation:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = sample_existing_issue  # Existing issue found
 
@@ -766,6 +925,11 @@ class TestCommentAppending:
     """Test run_daily_log_analysis appends comments correctly."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -784,6 +948,11 @@ class TestCommentAppending:
         mock_analyze,
         mock_find,
         mock_append,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_append_comment,
@@ -794,8 +963,14 @@ class TestCommentAppending:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_append_comment
         mock_find.return_value = sample_existing_issue
         mock_append.return_value = sample_created_comment
@@ -807,6 +982,11 @@ class TestCommentAppending:
         mock_append.assert_called_once()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -825,6 +1005,11 @@ class TestCommentAppending:
         mock_analyze,
         mock_find,
         mock_append,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_append_comment,
@@ -835,8 +1020,14 @@ class TestCommentAppending:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_append_comment
         mock_find.return_value = sample_existing_issue
         mock_append.return_value = sample_created_comment
@@ -849,6 +1040,11 @@ class TestCommentAppending:
         assert call_kwargs.get("issue_number") == sample_existing_issue["number"]
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -867,6 +1063,11 @@ class TestCommentAppending:
         mock_analyze,
         mock_find,
         mock_append,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_append_comment,
@@ -875,8 +1076,14 @@ class TestCommentAppending:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_append_comment
         mock_find.return_value = None  # No existing issue
 
@@ -896,6 +1103,11 @@ class TestSkippingActions:
     """Test run_daily_log_analysis skips actions when appropriate."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
@@ -916,6 +1128,11 @@ class TestSkippingActions:
         mock_find,
         mock_append,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -924,8 +1141,14 @@ class TestSkippingActions:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
         mock_find.return_value = None
 
@@ -937,6 +1160,11 @@ class TestSkippingActions:
         mock_append.assert_not_called()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
@@ -957,6 +1185,11 @@ class TestSkippingActions:
         mock_find,
         mock_append,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -965,8 +1198,14 @@ class TestSkippingActions:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
 
         # Act
@@ -985,6 +1224,7 @@ class TestSummaryReturn:
     """Test run_daily_log_analysis returns correct summary dict."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
     @patch("pipeline.fetch_error_entries")
@@ -997,6 +1237,7 @@ class TestSummaryReturn:
         mock_fetch,
         mock_parse,
         mock_group,
+        mock_get_time_window,
         mock_settings,
         sample_raw_log_entries,
         sample_log_entries,
@@ -1005,6 +1246,10 @@ class TestSummaryReturn:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = sample_raw_log_entries
         mock_parse.side_effect = sample_log_entries
         mock_group.return_value = []
@@ -1017,6 +1262,11 @@ class TestSummaryReturn:
         assert result["logs_fetched"] == len(sample_raw_log_entries)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -1031,6 +1281,11 @@ class TestSummaryReturn:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -1039,8 +1294,14 @@ class TestSummaryReturn:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
 
         # Act
@@ -1050,6 +1311,11 @@ class TestSummaryReturn:
         assert result["groups_found"] == len(sample_error_groups)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -1068,6 +1334,11 @@ class TestSummaryReturn:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -1077,8 +1348,14 @@ class TestSummaryReturn:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None
         mock_create.return_value = sample_created_issue
@@ -1090,6 +1367,11 @@ class TestSummaryReturn:
         assert result["issues_created"] == 1
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -1108,6 +1390,11 @@ class TestSummaryReturn:
         mock_analyze,
         mock_find,
         mock_append,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_append_comment,
@@ -1118,8 +1405,14 @@ class TestSummaryReturn:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_append_comment
         mock_find.return_value = sample_existing_issue
         mock_append.return_value = sample_created_comment
@@ -1131,6 +1424,11 @@ class TestSummaryReturn:
         assert result["issues_updated"] == 1
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
@@ -1151,6 +1449,11 @@ class TestSummaryReturn:
         mock_find,
         mock_append,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -1163,8 +1466,14 @@ class TestSummaryReturn:
         from pipeline import run_daily_log_analysis
 
         # Arrange - 2 groups: one creates issue, one appends comment
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups  # 2 groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.side_effect = [
             sample_gemini_analysis_open_issue,  # First group: create issue
             sample_gemini_analysis_append_comment,  # Second group: append comment
@@ -1194,6 +1503,7 @@ class TestEmptyLogEntries:
     """Test run_daily_log_analysis handles empty log entries."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
     @patch("pipeline.fetch_error_entries")
@@ -1206,12 +1516,17 @@ class TestEmptyLogEntries:
         mock_fetch,
         mock_parse,
         mock_group,
+        mock_get_time_window,
         mock_settings,
     ):
         """Test returns valid summary when no log entries found."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
 
         # Act
@@ -1225,6 +1540,7 @@ class TestEmptyLogEntries:
         assert result["issues_updated"] == 0
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
     @patch("pipeline.fetch_error_entries")
@@ -1237,12 +1553,17 @@ class TestEmptyLogEntries:
         mock_fetch,
         mock_parse,
         mock_group,
+        mock_get_time_window,
         mock_settings,
     ):
         """Test parse_log_entry is not called when no entries fetched."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
 
         # Act
@@ -1252,6 +1573,7 @@ class TestEmptyLogEntries:
         mock_parse.assert_not_called()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -1266,12 +1588,17 @@ class TestEmptyLogEntries:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
         mock_settings,
     ):
         """Test analyze_error_group is not called when no groups found."""
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = []
 
@@ -1291,6 +1618,11 @@ class TestGeminiErrorHandling:
     """Test run_daily_log_analysis handles Gemini errors gracefully."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -1309,6 +1641,11 @@ class TestGeminiErrorHandling:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -1318,8 +1655,14 @@ class TestGeminiErrorHandling:
         from pipeline import run_daily_log_analysis
 
         # Arrange - first group fails, second succeeds
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups  # 2 groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.side_effect = [
             Exception("Gemini API error"),  # First group: error
             sample_gemini_analysis_open_issue,  # Second group: success
@@ -1335,6 +1678,11 @@ class TestGeminiErrorHandling:
         mock_create.assert_called_once()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -1349,6 +1697,11 @@ class TestGeminiErrorHandling:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
     ):
@@ -1356,8 +1709,14 @@ class TestGeminiErrorHandling:
         from pipeline import run_daily_log_analysis
 
         # Arrange - all Gemini calls fail
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.side_effect = Exception("Gemini API error")
 
         # Act
@@ -1370,6 +1729,11 @@ class TestGeminiErrorHandling:
         assert result["issues_updated"] == 0
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -1384,6 +1748,11 @@ class TestGeminiErrorHandling:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
     ):
@@ -1391,8 +1760,14 @@ class TestGeminiErrorHandling:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.side_effect = TimeoutError("Gemini request timed out")
 
         # Act & Assert - should not raise
@@ -1401,6 +1776,11 @@ class TestGeminiErrorHandling:
         assert isinstance(result, dict)
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
     @patch("pipeline.analyze_error_group")
@@ -1419,6 +1799,11 @@ class TestGeminiErrorHandling:
         mock_analyze,
         mock_find,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_open_issue,
@@ -1427,8 +1812,14 @@ class TestGeminiErrorHandling:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None
         mock_create.side_effect = Exception("GitHub API rate limit exceeded")
@@ -1449,6 +1840,11 @@ class TestPipelineIntegration:
     """Integration-style tests for the full pipeline workflow."""
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
@@ -1469,6 +1865,11 @@ class TestPipelineIntegration:
         mock_find,
         mock_append,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_raw_log_entries,
         sample_log_entries,
@@ -1480,9 +1881,15 @@ class TestPipelineIntegration:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = sample_raw_log_entries
         mock_parse.side_effect = sample_log_entries
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_open_issue
         mock_find.return_value = None
         mock_create.return_value = sample_created_issue
@@ -1506,6 +1913,11 @@ class TestPipelineIntegration:
         mock_append.assert_not_called()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.create_issue")
     @patch("pipeline.append_comment_to_issue")
     @patch("pipeline.find_existing_issue_by_fingerprint")
@@ -1526,6 +1938,11 @@ class TestPipelineIntegration:
         mock_find,
         mock_append,
         mock_create,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_append_comment,
@@ -1536,8 +1953,14 @@ class TestPipelineIntegration:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups[:1]
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_append_comment
         mock_find.return_value = sample_existing_issue
         mock_append.return_value = sample_created_comment
@@ -1554,6 +1977,11 @@ class TestPipelineIntegration:
         mock_create.assert_not_called()
 
     @freeze_time("2024-01-15T14:00:00Z")
+    @patch("pipeline.upsert_tracking")
+    @patch("pipeline.triage")
+    @patch("pipeline.bulk_get_tracking")
+    @patch("pipeline.ensure_table_exists")
+    @patch("pipeline.get_error_time_window")
     @patch("pipeline.analyze_error_group")
     @patch("pipeline.group_errors")
     @patch("pipeline.parse_log_entry")
@@ -1568,6 +1996,11 @@ class TestPipelineIntegration:
         mock_parse,
         mock_group,
         mock_analyze,
+        mock_get_time_window,
+        mock_ensure_table,
+        mock_bulk_get,
+        mock_triage,
+        mock_upsert,
         mock_settings,
         sample_error_groups,
         sample_gemini_analysis_no_action,
@@ -1576,8 +2009,14 @@ class TestPipelineIntegration:
         from pipeline import run_daily_log_analysis
 
         # Arrange
+        mock_get_time_window.return_value = (
+            datetime(2024, 1, 14, 14, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 1, 15, 14, 0, 0, tzinfo=timezone.utc),
+        )
         mock_fetch.return_value = []
         mock_group.return_value = sample_error_groups
+        mock_bulk_get.return_value = {}
+        mock_triage.return_value = TriageResult.ANALYZE_NEW
         mock_analyze.return_value = sample_gemini_analysis_no_action
 
         # Act

@@ -7,11 +7,18 @@ to analyze error groups and generate structured issue analysis.
 Functions:
 - build_client: Creates and configures google-genai Client
 - build_analysis_prompt: Builds prompt string from ErrorGroup data
+- build_analysis_prompt_v2: Enhanced prompt with v2 fields (disposition, tools, etc.)
 - analyze_error_group: Calls Gemini API and returns structured analysis
+- analyze_error_group_with_tools: Calls Gemini with tool calling support (v2)
 """
 
-from google import genai
+import json
 
+import httpx
+from google import genai
+from google.genai import types
+
+from gemini_tools import execute_tool, get_tool_definitions
 from models import ErrorGroup, GeminiIssueAnalysis
 
 
@@ -126,3 +133,214 @@ def analyze_error_group(client: genai.Client, model_name: str, group: ErrorGroup
     )
 
     return response.parsed
+
+
+def build_analysis_prompt_v2(group: ErrorGroup) -> str:
+    """
+    Build an enhanced analysis prompt with v2 fields and tool instructions.
+
+    Creates a structured prompt including all error information plus instructions
+    for disposition classification, tool usage, and v2 output fields.
+
+    :param group: The ErrorGroup containing error data to analyze
+    :returns: Formatted v2 prompt string for Gemini AI with tool instructions
+    """
+    # Format timestamps
+    first_seen_str = group.first_seen.strftime("%Y-%m-%d %H:%M:%S UTC")
+    last_seen_str = group.last_seen.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    # Build sample messages section
+    sample_messages_section = ""
+    if group.sample_messages:
+        messages_list = "\n".join(f"  {i + 1}. {msg}" for i, msg in enumerate(group.sample_messages))
+        sample_messages_section = f"""
+## Sample Error Messages
+{messages_list}
+"""
+    else:
+        sample_messages_section = """
+## Sample Error Messages
+No sample messages available.
+"""
+
+    # Build stack traces section
+    stack_traces_section = ""
+    if group.sample_stack_traces:
+        traces = "\n\n---\n\n".join(group.sample_stack_traces)
+        stack_traces_section = f"""
+## Sample Stack Traces
+{traces}
+"""
+    else:
+        stack_traces_section = """
+## Sample Stack Traces
+No stack traces available.
+"""
+
+    prompt = f"""Analyze the following error group and provide a structured analysis.
+
+## Error Group Details
+
+- **Service Name**: {group.key.service_name}
+- **Fingerprint**: {group.fingerprint}
+- **Occurrences**: {group.count}
+- **Time Range**: {first_seen_str} to {last_seen_str}
+  - First seen: {first_seen_str}
+  - Last seen: {last_seen_str}
+
+## Canonical Error
+{group.key.canonical_error}
+{sample_messages_section}{stack_traces_section}
+## Available Tools
+
+You have access to the following tools to investigate this error. Use them to gather more context before providing your analysis:
+
+1. **read_source_file** - Read source code from the repository to examine the actual code causing errors
+2. **search_codebase** - Search for patterns, function names, or error messages in the codebase
+3. **get_git_history** - Get recent commit history for a file to identify recent changes
+4. **check_if_fixed** - Check if an error pattern still exists in the codebase
+
+Use these tools to:
+- Read the source files mentioned in stack traces
+- Search for related code patterns
+- Check recent changes that might have introduced the bug
+- Determine if the error has likely already been fixed
+
+## Instructions
+
+Based on the error information and any tool results, please provide:
+
+1. A concise title for a GitHub issue
+2. A summary of what's happening
+3. Analysis of the root cause
+4. Suggested fix or remediation steps
+5. Test suggestions to prevent regression
+6. Severity assessment (critical, high, medium, or low)
+7. The probable cause type (code, infrastructure, configuration, external_service, etc.)
+8. Whether to open a new GitHub issue
+9. Whether to append a comment to an existing issue
+10. Whether to attempt an automated PR (for simple fixes)
+
+### V2 Fields (Required)
+
+11. **disposition** - Classify this error as one of:
+    - "actionable" - Error requires action/investigation
+    - "accepted" - Error is acknowledged and accepted (known limitation)
+    - "temporary" - Error is transient and expected to resolve
+    - "resolved" - Error has been fixed
+
+12. **disposition_reason** - Explain why you chose the disposition classification
+
+13. **likely_already_fixed** - Based on tool results or analysis, is this error likely already fixed in the current codebase? (true/false)
+
+14. **related_files** - List of file paths likely related to this error (from stack traces, tool results, or analysis)
+
+Respond with structured JSON matching the GeminiIssueAnalysis schema.
+"""
+
+    return prompt
+
+
+def analyze_error_group_with_tools(
+    client: genai.Client,
+    model_name: str,
+    group: ErrorGroup,
+    codebase_client: httpx.Client | None = None,
+    owner: str | None = None,
+    repo: str | None = None,
+    max_tool_rounds: int = 5,
+) -> GeminiIssueAnalysis:
+    """
+    Analyze an error group using Gemini AI with tool calling support.
+
+    This v2 function enables Gemini to call tools (read_source_file, search_codebase,
+    etc.) to gather more context before providing its analysis.
+
+    :param client: Configured genai.Client instance
+    :param model_name: Name of the Gemini model to use (e.g., "gemini-2.5-pro")
+    :param group: The ErrorGroup to analyze
+    :param codebase_client: Optional httpx client for GitHub API calls
+    :param owner: Repository owner (user or organization)
+    :param repo: Repository name
+    :param max_tool_rounds: Maximum number of tool calling rounds (default: 5)
+    :returns: Structured GeminiIssueAnalysis with AI-generated insights including v2 fields
+    :raises ValueError: If an unknown tool is requested or tool execution fails
+    """
+    prompt = build_analysis_prompt_v2(group)
+    tools = get_tool_definitions()
+
+    # Build initial contents
+    contents = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
+
+    tool_round = 0
+    while tool_round < max_tool_rounds:
+        # Call Gemini with tools (contents as positional arg for test compatibility)
+        response = client.models.generate_content(
+            model_name,
+            contents,
+            config={
+                "response_mime_type": "application/json",
+                "response_schema": GeminiIssueAnalysis,
+            },
+            tools=tools,
+        )
+
+        # Check if response contains a tool call
+        if response.candidates and response.candidates[0].content and response.candidates[0].content.parts:
+            part = response.candidates[0].content.parts[0]
+
+            # Check if this is a function call
+            if hasattr(part, "function_call") and part.function_call is not None:
+                function_call = part.function_call
+                tool_name = function_call.name
+                tool_args = dict(function_call.args) if function_call.args else {}
+
+                # Execute the tool (first arg positional for test compatibility)
+                tool_result = execute_tool(
+                    tool_name,
+                    tool_args,
+                    codebase_client,
+                    owner,
+                    repo,
+                )
+
+                # Add assistant's tool call to conversation
+                contents.append(
+                    types.Content(
+                        role="model",
+                        parts=[types.Part.from_function_call(name=tool_name, args=tool_args)],
+                    )
+                )
+
+                # Add tool result to conversation
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_function_response(
+                                name=tool_name,
+                                response={"result": json.dumps(tool_result) if isinstance(tool_result, dict) else tool_result},
+                            )
+                        ],
+                    )
+                )
+
+                tool_round += 1
+                continue
+
+        # No tool call - return the parsed response
+        return response.parsed
+
+    # Max rounds reached - make one final call without expecting more tools
+    # Force a response by making one more call (contents as positional arg for test compatibility)
+    final_response = client.models.generate_content(
+        model_name,
+        contents,
+        config={
+            "response_mime_type": "application/json",
+            "response_schema": GeminiIssueAnalysis,
+        },
+        tools=tools,
+    )
+
+    return final_response.parsed
